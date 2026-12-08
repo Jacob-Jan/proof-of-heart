@@ -132,8 +132,8 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
   canEdit = false;
 
   donationCurrency: 'eur' | 'usd' = 'eur';
-  donationInput: number | null = null;
-  selectedSuggestedAmount: number | null = null;
+  donationInput: number | null = 10;
+  selectedSuggestedAmount: number | null = 10;
   btcRates = { eur: 0, usd: 0 };
   donating = false;
   donationStatus = '';

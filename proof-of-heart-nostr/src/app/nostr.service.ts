@@ -13,6 +13,8 @@ export interface CharityProfile {
   website?: string;
   lud16?: string;
   lud06?: string;
+  profilePending?: boolean;
+  profileUnavailable?: boolean;
   followers: number;
   followersLoaded?: boolean;
   activityLoaded?: boolean;
@@ -199,14 +201,20 @@ export function mergeCharityProfiles(existing: CharityProfile[], incoming: Chari
       return cached;
     }
 
+    const hasText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+    const freshNameIsFallback = fresh.name === abbreviatedNpub(fresh.npub);
+
     return {
       ...cached,
       ...fresh,
-      about: fresh.about ?? cached.about,
-      picture: fresh.picture ?? cached.picture,
-      website: fresh.website ?? cached.website,
-      lud16: fresh.lud16 ?? cached.lud16,
-      lud06: fresh.lud06 ?? cached.lud06,
+      name: hasText(fresh.name) && !freshNameIsFallback ? fresh.name : cached.name,
+      about: hasText(fresh.about) ? fresh.about : cached.about,
+      picture: hasText(fresh.picture) ? fresh.picture : cached.picture,
+      website: hasText(fresh.website) ? fresh.website : cached.website,
+      lud16: hasText(fresh.lud16) ? fresh.lud16 : cached.lud16,
+      lud06: hasText(fresh.lud06) ? fresh.lud06 : cached.lud06,
+      profilePending: fresh.profilePending,
+      profileUnavailable: fresh.profileUnavailable,
       followers: fresh.followersLoaded ? fresh.followers : cached.followers,
       followersLoaded: fresh.followersLoaded || cached.followersLoaded,
       activityLoaded: fresh.activityLoaded || cached.activityLoaded,
@@ -230,6 +238,36 @@ export function mergeCharityProfiles(existing: CharityProfile[], incoming: Chari
         suggestedDonationAmounts: fresh.charity?.suggestedDonationAmounts ?? cached.charity.suggestedDonationAmounts,
         isVisible: typeof fresh.charity?.isVisible === 'boolean' ? fresh.charity.isVisible : cached.charity.isVisible
       }
+    };
+  });
+}
+
+export function abbreviatedNpub(npub: string): string {
+  const clean = (npub || '').trim();
+  return clean.length > 15 ? `${clean.slice(0, 14)}…` : clean;
+}
+
+export function applyRecoveredKind0Metadata(
+  charities: CharityProfile[],
+  metadataByPubkey: Map<string, Record<string, any>>
+): CharityProfile[] {
+  return charities.map((charity) => {
+    const metadata = metadataByPubkey.get(charity.pubkey);
+    if (!metadata || !Object.keys(metadata).length) return charity;
+
+    const resolvedName = [metadata['display_name'], metadata['displayName'], metadata['name'], metadata['username']]
+      .find((value) => typeof value === 'string' && value.trim().length > 0);
+
+    return {
+      ...charity,
+      name: resolvedName?.trim() || charity.name,
+      about: typeof metadata['about'] === 'string' && metadata['about'].trim() ? metadata['about'] : charity.about,
+      picture: typeof metadata['picture'] === 'string' && metadata['picture'].trim() ? metadata['picture'] : charity.picture,
+      website: typeof metadata['website'] === 'string' && metadata['website'].trim() ? metadata['website'] : charity.website,
+      lud16: typeof metadata['lud16'] === 'string' && metadata['lud16'].trim() ? metadata['lud16'] : charity.lud16,
+      lud06: typeof metadata['lud06'] === 'string' && metadata['lud06'].trim() ? metadata['lud06'] : charity.lud06,
+      profilePending: false,
+      profileUnavailable: false
     };
   });
 }
@@ -932,19 +970,91 @@ export class NostrService {
     if (!events.length) return {};
 
     const sorted = [...events].sort((a: any, b: any) => (b.created_at || 0) - (a.created_at || 0));
-    const latest = this.safeJson((sorted[0] as any)?.content || '{}');
-    const merged: Record<string, any> = { ...latest };
+    const merged: Record<string, any> = {};
 
     for (const ev of sorted as any[]) {
       const data = this.safeJson(ev.content || '{}');
       for (const key of ['name', 'display_name', 'displayName', 'username', 'about', 'picture', 'website', 'lud16', 'lud06']) {
-        if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && data[key] !== undefined && data[key] !== null && data[key] !== '') {
-          merged[key] = data[key];
+        const value = data[key];
+        if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && typeof value === 'string' && value.trim()) {
+          merged[key] = value.trim();
         }
       }
     }
 
     return merged;
+  }
+
+  async loadKind0Profiles(pubkeys: string[], abort: AbortSignal): Promise<Map<string, Record<string, any>>> {
+    const authors = [...new Set(pubkeys.filter((pubkey) => /^[0-9a-f]{64}$/i.test(pubkey)))];
+    if (!authors.length || abort.aborted) return new Map();
+
+    const events = await new Promise<any[]>((resolve) => {
+      const received: any[] = [];
+      const requestAbort = new AbortController();
+      let settled = false;
+      let subscription: { close: (reason?: string) => void | Promise<void> } | undefined;
+      let hardTimeout: ReturnType<typeof setTimeout> | undefined;
+
+      const finish = async (reason = 'profile recovery complete') => {
+        if (settled) return;
+        settled = true;
+        if (hardTimeout) clearTimeout(hardTimeout);
+        abort.removeEventListener('abort', handleExternalAbort);
+        requestAbort.abort();
+        try {
+          await Promise.resolve(subscription?.close(reason));
+        } catch {
+          // Aborted relay connections can reject while closing; the round is still finished.
+        } finally {
+          resolve(received);
+        }
+      };
+      const handleExternalAbort = () => { void finish('profile recovery aborted'); };
+
+      abort.addEventListener('abort', handleExternalAbort, { once: true });
+      subscription = this.pool.subscribeMany(this.getKind0ReadRelays(), {
+        kinds: [0],
+        authors,
+        limit: Math.max(authors.length * 2, 100)
+      }, {
+        abort: requestAbort.signal,
+        maxWait: 2500,
+        onevent: (event) => received.push(event),
+        oneose: () => { void finish(); },
+        onclose: () => { void finish(); }
+      });
+      if (settled) {
+        void Promise.resolve(subscription.close('profile recovery already complete'));
+      } else {
+        hardTimeout = setTimeout(() => { void finish('profile recovery timed out'); }, 3500);
+      }
+      if (abort.aborted) handleExternalAbort();
+    });
+
+    const byAuthor = new Map<string, any[]>();
+    for (const event of events) {
+      const authorEvents = byAuthor.get(event.pubkey) ?? [];
+      authorEvents.push(event);
+      byAuthor.set(event.pubkey, authorEvents);
+    }
+
+    const metadata = new Map<string, Record<string, any>>();
+    for (const [pubkey, authorEvents] of byAuthor.entries()) {
+      const merged: Record<string, any> = {};
+      const sorted = [...authorEvents].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
+      for (const event of sorted) {
+        const data = this.safeJson(event.content || '{}');
+        for (const key of ['name', 'display_name', 'displayName', 'username', 'about', 'picture', 'website', 'lud16', 'lud06']) {
+          const value = data[key];
+          if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && typeof value === 'string' && value.trim()) {
+            merged[key] = value.trim();
+          }
+        }
+      }
+      if (Object.keys(merged).length) metadata.set(pubkey, merged);
+    }
+    return metadata;
   }
 
   async publishKind0Profile(existing: Record<string, any>, edits: Kind0ProfileEdits): Promise<{ id: string; metadata: Record<string, any> }> {
@@ -1673,12 +1783,13 @@ export class NostrService {
       for (const ev of sorted) {
         const data = this.safeJson(ev.content || '{}');
         for (const key of ['name', 'display_name', 'displayName', 'username', 'about', 'picture', 'website', 'lud16', 'lud06']) {
-          if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && data[key] !== undefined && data[key] !== null && data[key] !== '') {
-            merged[key] = data[key];
+          const value = data[key];
+          if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && typeof value === 'string' && value.trim()) {
+            merged[key] = value.trim();
           }
         }
       }
-      metadataByPubkey.set(pubkey, merged);
+      if (Object.keys(merged).length) metadataByPubkey.set(pubkey, merged);
     }
 
     const latestCharity = new Map<string, any>();
@@ -1703,12 +1814,14 @@ export class NostrService {
       charities.push({
         pubkey,
         npub: nip19.npubEncode(pubkey),
-        name: resolvedName?.trim() || `Charity ${nip19.npubEncode(pubkey).slice(0, 14)}…`,
+        name: resolvedName?.trim() || abbreviatedNpub(nip19.npubEncode(pubkey)),
         about: metadata?.about || '',
         picture: metadata?.picture,
         website: metadata?.website,
         lud16: metadata?.lud16,
         lud06: metadata?.lud06,
+        profilePending: !metadataByPubkey.has(pubkey),
+        profileUnavailable: false,
         followers: cachedFollowerCounts.get(pubkey) ?? 0,
         followersLoaded: cachedFollowerCounts.has(pubkey),
         activityLoaded: !!cachedActivity,
@@ -1757,6 +1870,11 @@ export class NostrService {
     } catch {
       // ignore quota / storage errors
     }
+  }
+
+  cacheRecoveredCharityProfiles(charities: CharityProfile[]): void {
+    if (!charities.length) return;
+    this.writeCharityCache(charities, 'upsert');
   }
 
   getCachedEditableCharityProfile(pubkey: string): { fields: CharityExtraFields; kind0: Record<string, any> } | null {
@@ -1898,16 +2016,19 @@ export class NostrService {
     const followersLoaded = typeof record.followersLoaded === 'boolean'
       ? record.followersLoaded
       : Number.isFinite(followers);
+    const legacyFallbackName = record.name === `Charity ${abbreviatedNpub(record.npub)}`;
 
     return {
       pubkey: record.pubkey,
       npub: record.npub,
-      name: record.name,
+      name: legacyFallbackName ? abbreviatedNpub(record.npub) : record.name,
       about: typeof record.about === 'string' ? record.about : '',
       picture: typeof record.picture === 'string' ? record.picture : undefined,
       website: typeof record.website === 'string' ? record.website : undefined,
       lud16: typeof record.lud16 === 'string' ? record.lud16 : undefined,
       lud06: typeof record.lud06 === 'string' ? record.lud06 : undefined,
+      profilePending: record.profilePending === true || (record.profilePending !== false && legacyFallbackName),
+      profileUnavailable: false,
       followers: Number.isFinite(followers) ? Math.max(0, Math.floor(followers)) : 0,
       followersLoaded,
       activityLoaded: typeof record.activityLoaded === 'boolean'
@@ -2145,12 +2266,13 @@ export class NostrService {
       for (const ev of sorted) {
         const data = this.safeJson(ev.content || '{}');
         for (const key of ['name', 'display_name', 'displayName', 'username', 'about', 'picture', 'website', 'lud16', 'lud06']) {
-          if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && data[key] !== undefined && data[key] !== null && data[key] !== '') {
-            merged[key] = data[key];
+          const value = data[key];
+          if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && typeof value === 'string' && value.trim()) {
+            merged[key] = value.trim();
           }
         }
       }
-      metadataByPubkey.set(pubkey, merged);
+      if (Object.keys(merged).length) metadataByPubkey.set(pubkey, merged);
     }
 
     const latestCharity = new Map<string, any>();
@@ -2176,12 +2298,14 @@ export class NostrService {
       charities.push({
         pubkey,
         npub: nip19.npubEncode(pubkey),
-        name: resolvedName?.trim() || `Charity ${nip19.npubEncode(pubkey).slice(0, 14)}…`,
+        name: resolvedName?.trim() || abbreviatedNpub(nip19.npubEncode(pubkey)),
         about: metadata?.about || '',
         picture: metadata?.picture,
         website: metadata?.website,
         lud16: metadata?.lud16,
         lud06: metadata?.lud06,
+        profilePending: !metadataByPubkey.has(pubkey),
+        profileUnavailable: false,
         followers: cachedFollowerCounts.get(pubkey) ?? 0,
         followersLoaded: cachedFollowerCounts.has(pubkey),
         activityLoaded: !!cachedActivity,
@@ -2207,8 +2331,9 @@ export class NostrService {
     }
 
     const sorted = sortCharityProfiles(charities).slice(0, limit);
-    this.writeCharityCache(sorted);
-    return { charities: sorted, fromCache: false };
+    const merged = mergeCharityProfiles(this.readStoredCharityCache(limit), sorted);
+    this.writeCharityCache(merged);
+    return { charities: merged, fromCache: false };
   }
 
   async loadCharities(limit = 100): Promise<CharityProfile[]> {
@@ -2274,12 +2399,13 @@ export class NostrService {
       for (const ev of sorted) {
         const data = this.safeJson(ev.content || '{}');
         for (const key of ['name', 'display_name', 'displayName', 'username', 'about', 'picture', 'website', 'lud16', 'lud06']) {
-          if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && data[key] !== undefined && data[key] !== null && data[key] !== '') {
-            merged[key] = data[key];
+          const value = data[key];
+          if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && typeof value === 'string' && value.trim()) {
+            merged[key] = value.trim();
           }
         }
       }
-      metadataByPubkey.set(pubkey, merged);
+      if (Object.keys(merged).length) metadataByPubkey.set(pubkey, merged);
     }
 
     const latestCharity = new Map<string, any>();
@@ -2343,12 +2469,14 @@ export class NostrService {
       charities.push({
         pubkey,
         npub: nip19.npubEncode(pubkey),
-        name: resolvedName?.trim() || `Charity ${nip19.npubEncode(pubkey).slice(0, 14)}…`,
+        name: resolvedName?.trim() || abbreviatedNpub(nip19.npubEncode(pubkey)),
         about: metadata?.about || '',
         picture: metadata?.picture,
         website: metadata?.website,
         lud16: metadata?.lud16,
         lud06: metadata?.lud06,
+        profilePending: !metadataByPubkey.has(pubkey),
+        profileUnavailable: false,
         followers: stableFollowerCounts.get(pubkey) ?? followerMap.get(pubkey)?.size ?? 0,
         followersLoaded: true,
         activityLoaded: true,
@@ -2374,9 +2502,10 @@ export class NostrService {
     }
 
     const sorted = sortCharityProfiles(charities).slice(0, limit);
-    this.cacheCharityActivityStatsFromProfiles(sorted);
-    this.writeCharityCache(sorted);
-    return sorted;
+    const merged = mergeCharityProfiles(this.readStoredCharityCache(limit), sorted);
+    this.cacheCharityActivityStatsFromProfiles(merged);
+    this.writeCharityCache(merged);
+    return merged;
   }
 
   private safeJson(content: string): any {

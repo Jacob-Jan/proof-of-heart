@@ -4,10 +4,10 @@ import { Router, RouterModule } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { MatButtonModule } from '@angular/material/button';
-import { CharityProfile, NostrService } from '../nostr.service';
+import { applyRecoveredKind0Metadata, CharityProfile, mergeCharityProfiles, NostrService } from '../nostr.service';
 import { MatSnackBar } from '@angular/material/snack-bar';
 
-const CARD_DESCRIPTION_PLACEHOLDER = 'Short summary not available yet.';
+const PROFILE_RETRY_DELAYS_MS = [2_000, 8_000, 30_000] as const;
 
 export function selectCharityCardSummary(charity: Pick<CharityProfile, 'about' | 'charity'> | null | undefined): string {
   const nostrBio = charity?.about?.trim();
@@ -16,7 +16,7 @@ export function selectCharityCardSummary(charity: Pick<CharityProfile, 'about' |
   const shortDescription = charity?.charity?.shortDescription?.trim();
   if (shortDescription) return shortDescription;
 
-  return CARD_DESCRIPTION_PLACEHOLDER;
+  return '';
 }
 
 @Component({
@@ -46,6 +46,19 @@ export class CharitiesComponent implements OnInit, OnDestroy {
   loadStatus = 'fetching charities from nostr relays...';
   loadStatusTone: 'relay' | 'cache' | 'success' | 'warning' = 'relay';
   private reloadToken = 0;
+  private profileRetryTimer?: ReturnType<typeof setTimeout>;
+  private profileRetryAttempt = 0;
+  private profileRecoveryInFlight = false;
+  private profileRecoveryAbort?: AbortController;
+  private recoveredProfilePubkeys = new Set<string>();
+  private destroyed = false;
+  private readonly onVisibilityChange = () => {
+    if (this.doc.hidden) {
+      this.cancelProfileRecovery();
+      return;
+    }
+    this.scheduleProfileRecovery(this.reloadToken);
+  };
 
   get loadStatusBadge(): string {
     if (this.loadStatusTone === 'cache') return 'Cache';
@@ -67,10 +80,15 @@ export class CharitiesComponent implements OnInit, OnDestroy {
   showAdvanced = false;
 
   async ngOnInit() {
+    this.doc.addEventListener('visibilitychange', this.onVisibilityChange);
     await this.reload();
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    this.reloadToken += 1;
+    this.cancelProfileRecovery();
+    this.doc.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.nostr.clearCharityFeedStatus();
     if (this.jsonLdScriptElement) {
       this.doc.head.removeChild(this.jsonLdScriptElement);
@@ -79,12 +97,15 @@ export class CharitiesComponent implements OnInit, OnDestroy {
   }
 
   async reload() {
+    const token = ++this.reloadToken;
+    this.cancelProfileRecovery();
+    this.profileRetryAttempt = 0;
+    this.recoveredProfilePubkeys.clear();
     this.loading = true;
     this.enrichmentLoaded = false;
     this.loadStatus = 'fetching charities from nostr relays...';
     this.loadStatusTone = 'relay';
     this.nostr.setCharityFeedStatus('relay', this.loadStatus);
-    const token = ++this.reloadToken;
     try {
       // Fast path: render list as soon as kind 30078 + kind 0 are available.
       const fastResult = await this.nostr.loadCharitiesFast(200);
@@ -98,11 +119,29 @@ export class CharitiesComponent implements OnInit, OnDestroy {
         : 'loaded charities from nostr relays.';
       this.loadStatusTone = fastResult.fromCache ? 'cache' : 'success';
       this.nostr.setCharityFeedStatus(this.loadStatusTone, this.loadStatus);
+      this.scheduleProfileRecovery(token);
 
       // Background enrichment: hydrate followers/ratings/flags/zaps after first paint.
       this.nostr.loadCharities(200)
         .then((full) => {
           if (token !== this.reloadToken) return;
+          const currentByPubkey = new Map(this.allCharities.map((charity) => [charity.pubkey, charity] as const));
+          full = full.map((fresh) => {
+            const recovered = currentByPubkey.get(fresh.pubkey);
+            if (!recovered || !this.recoveredProfilePubkeys.has(fresh.pubkey)) return fresh;
+            const enriched = mergeCharityProfiles([recovered], [fresh])[0];
+            return {
+              ...enriched,
+              name: recovered.name,
+              about: recovered.about,
+              picture: recovered.picture,
+              website: recovered.website,
+              lud16: recovered.lud16,
+              lud06: recovered.lud06,
+              profilePending: false,
+              profileUnavailable: false
+            };
+          });
           // Keep visual order stable to avoid UI reshuffle while enrichment arrives.
           const order = new Map(this.allCharities.map((c, i) => [c.pubkey, i]));
           full.sort((a, b) => (order.get(a.pubkey) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.pubkey) ?? Number.MAX_SAFE_INTEGER));
@@ -116,6 +155,7 @@ export class CharitiesComponent implements OnInit, OnDestroy {
             : 'charity data refreshed from relays.';
           this.loadStatusTone = 'success';
           this.nostr.setCharityFeedStatus('success', this.loadStatus);
+          this.scheduleProfileRecovery(token);
         })
         .catch((e) => {
           if (token !== this.reloadToken) return;
@@ -159,6 +199,68 @@ export class CharitiesComponent implements OnInit, OnDestroy {
 
   cardSummary(charity: CharityProfile): string {
     return selectCharityCardSummary(charity);
+  }
+
+  private scheduleProfileRecovery(token: number): void {
+    if (this.destroyed || token !== this.reloadToken || this.profileRetryTimer || this.profileRecoveryInFlight || this.doc.hidden) return;
+    if (!this.allCharities.some((charity) => charity.profilePending)) return;
+
+    if (this.profileRetryAttempt >= PROFILE_RETRY_DELAYS_MS.length) {
+      this.allCharities = this.allCharities.map((charity) => charity.profilePending
+        ? { ...charity, profilePending: false, profileUnavailable: true }
+        : charity);
+      this.applyFilters();
+      return;
+    }
+
+    const delay = PROFILE_RETRY_DELAYS_MS[this.profileRetryAttempt];
+    this.profileRetryTimer = setTimeout(() => {
+      this.profileRetryTimer = undefined;
+      void this.retryPendingProfiles(token);
+    }, delay);
+  }
+
+  private async retryPendingProfiles(token: number): Promise<void> {
+    if (this.destroyed || token !== this.reloadToken || this.doc.hidden || this.profileRecoveryInFlight) return;
+    const pending = this.allCharities.filter((charity) => charity.profilePending);
+    if (!pending.length) return;
+
+    const controller = new AbortController();
+    this.profileRecoveryAbort = controller;
+    this.profileRecoveryInFlight = true;
+    let recovered = new Map<string, Record<string, any>>();
+    try {
+      recovered = await this.nostr.loadKind0Profiles(pending.map((charity) => charity.pubkey), controller.signal);
+    } catch (error) {
+      if (!controller.signal.aborted) console.warn('Background profile retry failed', error);
+    } finally {
+      if (this.profileRecoveryAbort === controller) {
+        this.profileRecoveryAbort = undefined;
+        this.profileRecoveryInFlight = false;
+        if (controller.signal.aborted && !this.destroyed && !this.doc.hidden && !this.loading) {
+          this.scheduleProfileRecovery(this.reloadToken);
+        }
+      }
+    }
+
+    if (controller.signal.aborted || this.destroyed || token !== this.reloadToken || this.doc.hidden) return;
+    if (recovered.size) {
+      this.allCharities = applyRecoveredKind0Metadata(this.allCharities, recovered);
+      for (const pubkey of recovered.keys()) this.recoveredProfilePubkeys.add(pubkey);
+      this.nostr.cacheRecoveredCharityProfiles(this.allCharities.filter((charity) => recovered.has(charity.pubkey)));
+      this.applyFilters();
+      this.updateHomeJsonLd();
+    }
+
+    this.profileRetryAttempt += 1;
+    this.scheduleProfileRecovery(token);
+  }
+
+  private cancelProfileRecovery(): void {
+    if (this.profileRetryTimer) clearTimeout(this.profileRetryTimer);
+    this.profileRetryTimer = undefined;
+    this.profileRecoveryAbort?.abort();
+    if (!this.profileRecoveryInFlight) this.profileRecoveryAbort = undefined;
   }
 
   search(term: string) {

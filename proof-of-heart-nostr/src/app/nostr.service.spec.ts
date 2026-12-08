@@ -1,4 +1,5 @@
-import { buildKind0ProfileMetadata, buildNip46ConnectUrl, ensureEventPubkeyForNip07, getNip46ProfilePermissions, hasCharityProfileChanges, mergeCharityProfiles, normalizeSuggestedDonationAmounts, normalizeSuggestedDonationsEnabled, parseNip57ZapReceipt, ratingStatsByRecipient, sortCharityProfiles, totalZapSatsByRecipient, zapReceiptSats, CharityProfile, NostrService } from './nostr.service';
+import { fakeAsync, flushMicrotasks, tick } from '@angular/core/testing';
+import { applyRecoveredKind0Metadata, buildKind0ProfileMetadata, buildNip46ConnectUrl, ensureEventPubkeyForNip07, getNip46ProfilePermissions, hasCharityProfileChanges, mergeCharityProfiles, normalizeSuggestedDonationAmounts, normalizeSuggestedDonationsEnabled, parseNip57ZapReceipt, ratingStatsByRecipient, sortCharityProfiles, totalZapSatsByRecipient, zapReceiptSats, CharityProfile, NostrService } from './nostr.service';
 
 describe('buildKind0ProfileMetadata', () => {
   it('updates editable Nostr profile fields while preserving unknown metadata', () => {
@@ -37,6 +38,74 @@ describe('buildKind0ProfileMetadata', () => {
 
     expect(next).toEqual({ nip05: 'charity@example.org' });
   });
+});
+
+describe('NostrService batched kind 0 recovery', () => {
+  it('uses one cancellable subscription for all pending authors and merges their metadata', async () => {
+    const service = new NostrService();
+    const close = jasmine.createSpy('close');
+    const subscribeMany = spyOn((service as any).pool, 'subscribeMany').and.callFake((_relays: string[], filter: any, params: any) => {
+      queueMicrotask(() => {
+        params.onevent({ pubkey: 'a'.repeat(64), created_at: 20, content: JSON.stringify({ name: 'Alpha' }) });
+        params.onevent({ pubkey: 'b'.repeat(64), created_at: 20, content: JSON.stringify({ about: 'Beta bio' }) });
+        params.onevent({ pubkey: 'c'.repeat(64), created_at: 20, content: JSON.stringify({ about: '   ', picture: 123 }) });
+        params.oneose();
+      });
+      return { close };
+    });
+    const controller = new AbortController();
+
+    const metadata = await service.loadKind0Profiles(['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64), 'a'.repeat(64)], controller.signal);
+
+    expect(subscribeMany).toHaveBeenCalledTimes(1);
+    const callArgs = subscribeMany.calls.mostRecent().args as any[];
+    expect(callArgs[1].authors).toEqual(['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)]);
+    expect(callArgs[2].abort).toEqual(jasmine.any(AbortSignal));
+    expect(callArgs[2].abort).not.toBe(controller.signal);
+    expect(metadata.get('a'.repeat(64))?.['name']).toBe('Alpha');
+    expect(metadata.get('b'.repeat(64))?.['about']).toBe('Beta bio');
+    expect(metadata.has('c'.repeat(64))).toBeFalse();
+    expect(close).toHaveBeenCalled();
+  });
+
+  it('closes the batched relay subscription and waits for closure when recovery is aborted', async () => {
+    const service = new NostrService();
+    let releaseClose!: () => void;
+    const close = jasmine.createSpy('close').and.returnValue(new Promise<void>((resolve) => { releaseClose = resolve; }));
+    spyOn((service as any).pool, 'subscribeMany').and.returnValue({ close });
+    const controller = new AbortController();
+    let resolved = false;
+
+    const resultPromise = service.loadKind0Profiles(['a'.repeat(64)], controller.signal).then((result) => {
+      resolved = true;
+      return result;
+    });
+    controller.abort();
+    await Promise.resolve();
+
+    expect(close).toHaveBeenCalled();
+    expect(resolved).toBeFalse();
+    releaseClose();
+    await expectAsync(resultPromise).toBeResolvedTo(new Map());
+    expect(resolved).toBeTrue();
+  });
+
+  it('hard-stops a relay round that never reaches EOSE', fakeAsync(() => {
+    const service = new NostrService();
+    const close = jasmine.createSpy('close');
+    spyOn((service as any).pool, 'subscribeMany').and.returnValue({ close });
+    let resolved = false;
+
+    void service.loadKind0Profiles(['a'.repeat(64)], new AbortController().signal).then(() => { resolved = true; });
+    tick(3_499);
+    flushMicrotasks();
+    expect(resolved).toBeFalse();
+    tick(1);
+    flushMicrotasks();
+
+    expect(close).toHaveBeenCalledWith('profile recovery timed out');
+    expect(resolved).toBeTrue();
+  }));
 });
 
 describe('ensureEventPubkeyForNip07', () => {
@@ -101,6 +170,36 @@ describe('profile editor save helpers', () => {
 
     expect(cached.charity.suggestedDonationsEnabled).toBeFalse();
     expect(cached.charity.suggestedDonationAmounts).toEqual([5, 15, 30, 60]);
+  });
+
+  it('keeps rich v2 cache metadata but migrates legacy generated fallback names back to pending', () => {
+    const service = new NostrService();
+    const rich = (service as any).coerceCachedCharity({
+      pubkey: 'a'.repeat(64),
+      npub: 'npub1rich',
+      name: 'Rich charity',
+      about: 'Known profile',
+      charity: { isVisible: true }
+    });
+    const legacyFallback = (service as any).coerceCachedCharity({
+      pubkey: 'b'.repeat(64),
+      npub: 'npub1legacyfallbackvalue',
+      name: 'Charity npub1legacyfal…',
+      charity: { isVisible: true }
+    });
+    const legitimatePrefix = (service as any).coerceCachedCharity({
+      pubkey: 'c'.repeat(64),
+      npub: 'npub1legitimate',
+      name: 'Charity npub fundraiser',
+      charity: { isVisible: true }
+    });
+
+    expect(rich.name).toBe('Rich charity');
+    expect(rich.profilePending).toBeFalse();
+    expect(legacyFallback.name).toBe('npub1legacyfal…');
+    expect(legacyFallback.profilePending).toBeTrue();
+    expect(legitimatePrefix.name).toBe('Charity npub fundraiser');
+    expect(legitimatePrefix.profilePending).toBeFalse();
   });
 
   it('does not treat a cleared legacy shortDescription as an app profile change by itself', () => {
@@ -290,6 +389,69 @@ describe('publishCharityProfile', () => {
 });
 
 describe('mergeCharityProfiles', () => {
+  it('keeps richer cached identity metadata when a newer relay response is missing kind 0', () => {
+    const cached = {
+      pubkey: 'cached-pubkey', npub: 'npub1cached', name: 'Cached charity', about: 'Cached bio',
+      picture: 'https://example.com/cached.png', website: 'https://example.com', lud16: 'cached@example.com',
+      followers: 4, followersLoaded: true, activityLoaded: true, flags: 0, hidden: false,
+      ratingAvg: 0, ratingCount: 0, zappedSats: 0, profileUpdatedAt: 100,
+      profilePending: false, charity: { isVisible: true }
+    } as CharityProfile;
+    const incomplete = {
+      ...cached,
+      name: 'npub1cached', about: '', picture: undefined, website: undefined, lud16: undefined,
+      profileUpdatedAt: 200, profilePending: true
+    } as CharityProfile;
+
+    const [merged] = mergeCharityProfiles([cached], [incomplete]);
+
+    expect(merged.name).toBe('Cached charity');
+    expect(merged.about).toBe('Cached bio');
+    expect(merged.picture).toBe('https://example.com/cached.png');
+    expect(merged.website).toBe('https://example.com');
+    expect(merged.lud16).toBe('cached@example.com');
+    expect(merged.profilePending).toBeTrue();
+  });
+
+  it('applies recovered kind 0 metadata without changing charity settings or order', () => {
+    const first = {
+      pubkey: 'first', npub: 'npub1first', name: 'npub1first…', about: '', profilePending: true,
+      followers: 0, flags: 0, hidden: false, ratingAvg: 0, ratingCount: 0, zappedSats: 0,
+      charity: { country: 'NL', isVisible: true }
+    } as CharityProfile;
+    const second = { ...first, pubkey: 'second', npub: 'npub1second', name: 'Second', profilePending: false };
+
+    const recovered = applyRecoveredKind0Metadata([first, second], new Map([
+      ['first', { display_name: 'Recovered charity', about: 'Recovered bio', picture: 'https://example.com/recovered.png' }]
+    ]));
+
+    expect(recovered.map((charity) => charity.pubkey)).toEqual(['first', 'second']);
+    expect(recovered[0].name).toBe('Recovered charity');
+    expect(recovered[0].about).toBe('Recovered bio');
+    expect(recovered[0].picture).toBe('https://example.com/recovered.png');
+    expect(recovered[0].profilePending).toBeFalse();
+    expect(recovered[0].profileUnavailable).toBeFalse();
+    expect(recovered[0].charity.country).toBe('NL');
+  });
+
+  it('merges partial recovered metadata without erasing richer cached identity fields', () => {
+    const cached = {
+      pubkey: 'first', npub: 'npub1first', name: 'Cached name', about: 'Cached bio',
+      picture: 'https://example.com/cached.png', website: 'https://example.com', lud16: 'cached@example.com',
+      profilePending: true, followers: 0, flags: 0, hidden: false, ratingAvg: 0, ratingCount: 0, zappedSats: 0,
+      charity: { isVisible: true }
+    } as CharityProfile;
+
+    const [recovered] = applyRecoveredKind0Metadata([cached], new Map([['first', { about: 'Fresh bio' }]]));
+
+    expect(recovered.name).toBe('Cached name');
+    expect(recovered.about).toBe('Fresh bio');
+    expect(recovered.picture).toBe('https://example.com/cached.png');
+    expect(recovered.website).toBe('https://example.com');
+    expect(recovered.lud16).toBe('cached@example.com');
+    expect(recovered.profilePending).toBeFalse();
+  });
+
   it('preserves cached visual and follower fields when live refresh omits them', () => {
     const cached: CharityProfile = {
       pubkey: 'cached-pubkey',

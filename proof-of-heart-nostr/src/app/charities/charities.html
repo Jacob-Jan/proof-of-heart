@@ -53,9 +53,13 @@
 @if (charities.length > 0) {
   <div class="charities">
     @for (charity of charities; track charity.pubkey) {
-      <div class="charity" (click)="goToCharity(charity.pubkey)" matRipple>
+      <div class="charity" (click)="goToCharity(charity.pubkey)" matRipple [attr.aria-busy]="charity.profilePending || null">
         <div class="top">
-          <img [src]="charity.picture || '/assets/logo-contrast.png'" [alt]="charity.name + ' logo'">
+          @if (charity.picture) {
+            <img [src]="charity.picture" [alt]="charity.name + ' logo'">
+          } @else {
+            <div class="profile-placeholder" aria-hidden="true"><i class="fa-regular fa-heart"></i></div>
+          }
           <div class="spacer"></div>
           <div class="title">
             <h2>{{ charity.name }}</h2>
@@ -78,7 +82,16 @@
           </div>
         </div>
         <div class="middle">
-          <p>{{ cardSummary(charity) }}</p>
+          @if (cardSummary(charity)) {
+            <p>{{ cardSummary(charity) }}</p>
+          } @else if (charity.profilePending) {
+            <div class="summary-skeleton" aria-label="Loading profile details">
+              <span></span>
+              <span></span>
+            </div>
+          } @else if (charity.profileUnavailable) {
+            <p class="profile-unavailable">Profile details temporarily unavailable.</p>
+          }
         </div>
         <div class="bottom">
           <button class="primary" mat-stroked-button>
