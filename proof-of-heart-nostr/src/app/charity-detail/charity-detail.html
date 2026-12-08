@@ -167,14 +167,14 @@
                 {{ donating && donationFlow === 'zap' ? 'Creating zap…' : 'Zap with Nostr' }}
               </button>
             </div>
-            <p class="donation-help">Pay directly with Lightning, or use a Nostr zap for a publicly verified donation.</p>
+            <p class="donation-help">Nostr zaps are public and appear in the zap list</p>
             <!-- donation status is shown inside the donation dialog -->
             <!-- invoice actions moved into donation dialog -->
           </div>
 
           <div class="recent-zaps">
             <div class="recent-zaps-head">
-              <h3>Recent zaps</h3>
+              <h3>Recent zaps (no lightning payments)</h3>
               @if (recentZapsLoading) {
                 <span>checking relays…</span>
               }
