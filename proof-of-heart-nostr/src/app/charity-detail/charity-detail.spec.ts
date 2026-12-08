@@ -294,7 +294,9 @@ describe('charity donation amount suggestions', () => {
     expect((fixture.nativeElement.querySelector('input[name="donationInput"]') as HTMLInputElement).value).toBe('10');
     expect(fixture.nativeElement.querySelector('.other-amount-label')?.textContent.trim()).toBe('Custom amount');
     expect(fixture.nativeElement.querySelector('.donation-help')?.textContent.trim())
-      .toBe('Pay directly with Lightning, or use a Nostr zap for a publicly verified donation.');
+      .toBe('Nostr zaps are public and appear in the zap list');
+    expect(fixture.nativeElement.querySelector('.recent-zaps h3')?.textContent.trim())
+      .toBe('Recent zaps (no lightning payments)');
   });
 
   it('lets the donor select a suggestion and switch the same donation UI to USD', async () => {
