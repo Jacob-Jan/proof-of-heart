@@ -274,11 +274,11 @@ describe('charity donation amount suggestions', () => {
     return { fixture, component };
   }
 
-  it('starts in EUR with an empty custom amount and the default 10, 20, 50 and 100 suggestions', async () => {
+  it('starts in EUR with the default 10 option selected and prefilled', async () => {
     const { fixture, component } = await setupDonationCard();
 
     expect(component.donationCurrency).toBe('eur');
-    expect(component.donationInput).toBeNull();
+    expect(component.donationInput).toBe(10);
     expect(component.suggestedDonationAmounts).toEqual([10, 20, 50, 100]);
     expect(Array.from(fixture.nativeElement.querySelectorAll('.suggested-amount'))
       .map((button: any) => button.textContent.trim())).toEqual(['10', '20', '50', '100']);
@@ -290,8 +290,8 @@ describe('charity donation amount suggestions', () => {
     const currencyToggle = optionsRow.firstElementChild as HTMLElement;
     expect(currencyToggle.textContent?.replace(/\s/g, '')).toBe('€$');
     expect(currencyToggle.querySelector('span.active')?.textContent?.trim()).toBe('€');
-    expect(fixture.nativeElement.querySelector('.suggested-amount.selected')).toBeNull();
-    expect((fixture.nativeElement.querySelector('input[name="donationInput"]') as HTMLInputElement).value).toBe('');
+    expect(fixture.nativeElement.querySelector('.suggested-amount.selected')?.textContent.trim()).toBe('10');
+    expect((fixture.nativeElement.querySelector('input[name="donationInput"]') as HTMLInputElement).value).toBe('10');
     expect(fixture.nativeElement.querySelector('.other-amount-label')?.textContent.trim()).toBe('Custom amount');
     expect(fixture.nativeElement.querySelector('.donation-help')?.textContent.trim())
       .toBe('Pay directly with Lightning, or use a Nostr zap for a publicly verified donation.');
