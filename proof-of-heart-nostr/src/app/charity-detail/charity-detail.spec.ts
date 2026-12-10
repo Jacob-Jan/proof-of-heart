@@ -296,7 +296,9 @@ describe('charity donation amount suggestions', () => {
     expect(fixture.nativeElement.querySelector('.donation-help')?.textContent.trim())
       .toBe('Nostr zaps are public and appear in the zap list');
     expect(fixture.nativeElement.querySelector('.recent-zaps h3')?.textContent.trim())
-      .toBe('Recent zaps (no lightning payments)');
+      .toBe('Recent zaps');
+    expect(fixture.nativeElement.querySelector('.recent-zaps-subtitle')?.textContent.trim())
+      .toBe('Private lightning payments are not tracked');
   });
 
   it('lets the donor select a suggestion and switch the same donation UI to USD', async () => {
