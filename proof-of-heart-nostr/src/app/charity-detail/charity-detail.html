@@ -174,11 +174,12 @@
 
           <div class="recent-zaps">
             <div class="recent-zaps-head">
-              <h3>Recent zaps (no lightning payments)</h3>
+              <h3>Recent zaps</h3>
               @if (recentZapsLoading) {
                 <span>checking relays…</span>
               }
             </div>
+            <p class="recent-zaps-subtitle">Private lightning payments are not tracked</p>
             @if (recentZapReceipts.length) {
               <ul>
                 @for (zap of recentZapReceipts; track zap.receiptId) {
