@@ -12,6 +12,9 @@ import { MatProgressSpinnerModule } from '@angular/material/progress-spinner';
 import { bech32 } from '@scure/base';
 
 const LNURL_PROXY_BASE = 'https://poh-lnurl-proxy.proofofheart.workers.dev';
+const SERIOUS_SATS_PUBKEY = 'f6ea45cb1c4f3ba8f8158c4fa69c5b15fe8ceef1d3114d23b44b89101bac4eeb';
+const SERIOUS_SATS_BTCPAY_ENDPOINT = 'https://pay02.lnc.direct/api/v1/invoices';
+const SERIOUS_SATS_BTCPAY_STORE_ID = '8SwwasRHJds7g43amrq8Qs7VsHs27f9qhMsE2EWje4H8';
 const ANDROID_SIGNER_ZAP_KEY = 'poh:pending-android-signer-zap';
 const PENDING_ZAP_PAYMENT_KEY = 'poh:pending-zap-payment';
 const ANDROID_SIGNER_ZAP_DEBUG_KEY = 'poh:nip55-debug-log';
@@ -138,6 +141,7 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
   donating = false;
   donationStatus = '';
   donationFlow: 'lightning' | 'zap' = 'lightning';
+  onchainLaunching = false;
   lastInvoice = '';
   showDonateModal = false;
   showLightningThanksCard = false;
@@ -196,6 +200,37 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
 
   get donationAddress(): string {
     return (this.charity?.lud16 || '').trim();
+  }
+
+  get hasOnchainDonation(): boolean {
+    return this.charity?.pubkey === SERIOUS_SATS_PUBKEY;
+  }
+
+  get onchainCheckoutUrl(): string {
+    if (!this.hasOnchainDonation || !Number.isFinite(this.donationInput) || !this.donationInput) return '';
+    if (this.donationInput < 0.01 || this.donationInput > 1_000_000) return '';
+
+    let eurAmount = this.donationInput;
+    if (this.donationCurrency === 'usd') {
+      const { eur, usd } = this.btcRates;
+      if (!Number.isFinite(eur) || eur <= 0 || !Number.isFinite(usd) || usd <= 0) return '';
+      eurAmount = this.donationInput * (eur / usd);
+    } else {
+      const inputCents = Math.round(this.donationInput * 100);
+      const normalizedInput = inputCents / 100;
+      const tolerance = Number.EPSILON * Math.max(1, Math.abs(this.donationInput));
+      if (Math.abs(this.donationInput - normalizedInput) > tolerance) return '';
+    }
+
+    if (!Number.isFinite(eurAmount) || eurAmount < 0.01 || eurAmount > 1_000_000) return '';
+    const eurCents = Math.round((eurAmount + Number.EPSILON) * 100);
+    if (!Number.isSafeInteger(eurCents) || eurCents < 1 || eurCents > 100_000_000) return '';
+    const price = (eurCents / 100).toFixed(2);
+    return `${SERIOUS_SATS_BTCPAY_ENDPOINT}?storeId=${SERIOUS_SATS_BTCPAY_STORE_ID}&price=${price}`;
+  }
+
+  get canDonateOnchain(): boolean {
+    return !!this.onchainCheckoutUrl && !this.donating && !this.onchainLaunching;
   }
 
   get suggestedDonationAmounts(): number[] {
@@ -694,6 +729,16 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
 
   async donate() {
     await this.donateWithLightning();
+  }
+
+  donateOnchain(): void {
+    if (!this.canDonateOnchain) return;
+    const checkoutUrl = this.onchainCheckoutUrl;
+    this.onchainLaunching = true;
+    if (!this.launchExternalUri(checkoutUrl)) {
+      this.onchainLaunching = false;
+      this.toast('Could not open the on-chain checkout.', 'error', 4500);
+    }
   }
 
   async donateWithLightning() {
