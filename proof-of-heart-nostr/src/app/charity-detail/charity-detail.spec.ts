@@ -301,6 +301,79 @@ describe('charity donation amount suggestions', () => {
       .toBe('Private lightning payments are not tracked');
   });
 
+  it('shows the hardcoded BTCPay on-chain button only for Serious Sats', async () => {
+    const serious = await setupDonationCard();
+    serious.component.charity!.pubkey = 'f6ea45cb1c4f3ba8f8158c4fa69c5b15fe8ceef1d3114d23b44b89101bac4eeb';
+    serious.component.btcRates = { eur: 50_000, usd: 60_000 };
+    serious.fixture.detectChanges();
+
+    const button = serious.fixture.nativeElement.querySelector('.onchain-donate') as HTMLButtonElement;
+    expect(button?.textContent?.trim()).toBe('Donate onchain');
+    expect(button.disabled).toBeFalse();
+    expect((serious.component as any).onchainCheckoutUrl).toBe(
+      'https://pay02.lnc.direct/api/v1/invoices?storeId=8SwwasRHJds7g43amrq8Qs7VsHs27f9qhMsE2EWje4H8&price=10.00'
+    );
+
+    const launch = spyOn<any>(serious.component, 'launchExternalUri').and.returnValue(true);
+    button.click();
+    button.click();
+    expect(launch).toHaveBeenCalledOnceWith(
+      'https://pay02.lnc.direct/api/v1/invoices?storeId=8SwwasRHJds7g43amrq8Qs7VsHs27f9qhMsE2EWje4H8&price=10.00'
+    );
+    expect(serious.component.canDonateOnchain).toBeFalse();
+    serious.fixture.detectChanges();
+    expect(button.disabled).toBeTrue();
+    expect(button.textContent?.trim()).toBe('Opening checkout…');
+
+    const other = await setupDonationCard();
+    expect(other.fixture.nativeElement.querySelector('.onchain-donate')).toBeNull();
+    const otherLaunch = spyOn<any>(other.component, 'launchExternalUri').and.returnValue(true);
+    other.component.donateOnchain();
+    expect(otherLaunch).not.toHaveBeenCalled();
+  });
+
+  it('converts a selected USD donation to its EUR BTCPay price and rejects invalid amounts', async () => {
+    const { fixture, component } = await setupDonationCard();
+    component.charity!.pubkey = 'f6ea45cb1c4f3ba8f8158c4fa69c5b15fe8ceef1d3114d23b44b89101bac4eeb';
+    component.btcRates = { eur: 50_000, usd: 60_000 };
+    component.donationCurrency = 'usd';
+    component.donationInput = 12;
+    fixture.detectChanges();
+
+    const button = fixture.nativeElement.querySelector('.onchain-donate') as HTMLButtonElement;
+    expect((component as any).onchainCheckoutUrl).toBe(
+      'https://pay02.lnc.direct/api/v1/invoices?storeId=8SwwasRHJds7g43amrq8Qs7VsHs27f9qhMsE2EWje4H8&price=10.00'
+    );
+    expect(button.disabled).toBeFalse();
+
+    component.donationCurrency = 'eur';
+    component.donationInput = 0.015;
+    fixture.detectChanges();
+    expect((component as any).onchainCheckoutUrl).toBe('');
+    expect(button.disabled).toBeTrue();
+
+    component.donationCurrency = 'usd';
+    component.donationInput = Number.POSITIVE_INFINITY;
+    fixture.detectChanges();
+    expect((component as any).onchainCheckoutUrl).toBe('');
+    expect(button.disabled).toBeTrue();
+  });
+
+  it('restores the BTCPay button when checkout launching fails', async () => {
+    const { fixture, component } = await setupDonationCard();
+    component.charity!.pubkey = 'f6ea45cb1c4f3ba8f8158c4fa69c5b15fe8ceef1d3114d23b44b89101bac4eeb';
+    component.donationInput = 10;
+    fixture.detectChanges();
+
+    const launch = spyOn<any>(component, 'launchExternalUri').and.returnValue(false);
+    component.donateOnchain();
+    fixture.detectChanges();
+
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(component.canDonateOnchain).toBeTrue();
+    expect((fixture.nativeElement.querySelector('.onchain-donate') as HTMLButtonElement).disabled).toBeFalse();
+  });
+
   it('lets the donor select a suggestion and switch the same donation UI to USD', async () => {
     const { fixture, component } = await setupDonationCard();
     const amountButtons = fixture.nativeElement.querySelectorAll('.suggested-amount') as NodeListOf<HTMLButtonElement>;
