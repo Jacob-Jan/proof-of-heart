@@ -311,14 +311,14 @@ describe('charity donation amount suggestions', () => {
     expect(button?.textContent?.trim()).toBe('Donate onchain');
     expect(button.disabled).toBeFalse();
     expect((serious.component as any).onchainCheckoutUrl).toBe(
-      'https://pay02.lnc.direct/api/v1/invoices?storeId=8SwwasRHJds7g43amrq8Qs7VsHs27f9qhMsE2EWje4H8&price=10.00'
+      'https://pay02.lnc.direct/api/v1/invoices?storeId=H1UaybCAyFk8nheUA75SQWJMY6NBcwE6kg45zKSewjwe&price=10.00'
     );
 
     const launch = spyOn<any>(serious.component, 'launchExternalUri').and.returnValue(true);
     button.click();
     button.click();
     expect(launch).toHaveBeenCalledOnceWith(
-      'https://pay02.lnc.direct/api/v1/invoices?storeId=8SwwasRHJds7g43amrq8Qs7VsHs27f9qhMsE2EWje4H8&price=10.00'
+      'https://pay02.lnc.direct/api/v1/invoices?storeId=H1UaybCAyFk8nheUA75SQWJMY6NBcwE6kg45zKSewjwe&price=10.00'
     );
     expect(serious.component.canDonateOnchain).toBeFalse();
     serious.fixture.detectChanges();
@@ -342,7 +342,7 @@ describe('charity donation amount suggestions', () => {
 
     const button = fixture.nativeElement.querySelector('.onchain-donate') as HTMLButtonElement;
     expect((component as any).onchainCheckoutUrl).toBe(
-      'https://pay02.lnc.direct/api/v1/invoices?storeId=8SwwasRHJds7g43amrq8Qs7VsHs27f9qhMsE2EWje4H8&price=10.00'
+      'https://pay02.lnc.direct/api/v1/invoices?storeId=H1UaybCAyFk8nheUA75SQWJMY6NBcwE6kg45zKSewjwe&price=10.00'
     );
     expect(button.disabled).toBeFalse();
 
