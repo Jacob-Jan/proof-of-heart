@@ -14,7 +14,7 @@ import { bech32 } from '@scure/base';
 const LNURL_PROXY_BASE = 'https://poh-lnurl-proxy.proofofheart.workers.dev';
 const SERIOUS_SATS_PUBKEY = 'f6ea45cb1c4f3ba8f8158c4fa69c5b15fe8ceef1d3114d23b44b89101bac4eeb';
 const SERIOUS_SATS_BTCPAY_ENDPOINT = 'https://pay02.lnc.direct/api/v1/invoices';
-const SERIOUS_SATS_BTCPAY_STORE_ID = '8SwwasRHJds7g43amrq8Qs7VsHs27f9qhMsE2EWje4H8';
+const SERIOUS_SATS_BTCPAY_STORE_ID = 'H1UaybCAyFk8nheUA75SQWJMY6NBcwE6kg45zKSewjwe';
 const ANDROID_SIGNER_ZAP_KEY = 'poh:pending-android-signer-zap';
 const PENDING_ZAP_PAYMENT_KEY = 'poh:pending-zap-payment';
 const ANDROID_SIGNER_ZAP_DEBUG_KEY = 'poh:nip55-debug-log';
