@@ -249,11 +249,15 @@ describe('normalizeCharityWebsiteHref', () => {
 describe('charity donation amount suggestions', () => {
   async function setupDonationCard(charitySettings: Record<string, unknown> = {}) {
     TestBed.resetTestingModule();
+    const nostr = {
+      clearCharityFeedStatus: jasmine.createSpy('clearCharityFeedStatus'),
+      loadKind0Profiles: jasmine.createSpy('loadKind0Profiles').and.resolveTo(new Map())
+    };
     await TestBed.configureTestingModule({
       imports: [CharityDetailComponent],
       providers: [
         { provide: ActivatedRoute, useValue: { paramMap: of(new Map([['npub', 'npub1test']])) } },
-        { provide: NostrService, useValue: { clearCharityFeedStatus: jasmine.createSpy('clearCharityFeedStatus') } },
+        { provide: NostrService, useValue: nostr },
         { provide: MatSnackBar, useValue: { open: jasmine.createSpy('open') } },
         { provide: Meta, useValue: { updateTag: jasmine.createSpy('updateTag') } },
         { provide: Title, useValue: { setTitle: jasmine.createSpy('setTitle') } }
@@ -271,7 +275,7 @@ describe('charity donation amount suggestions', () => {
       charity: { isVisible: true, ...charitySettings }
     } as any;
     fixture.detectChanges();
-    return { fixture, component };
+    return { fixture, component, nostr };
   }
 
   it('starts in EUR with the default 10 option selected and prefilled', async () => {
@@ -299,6 +303,48 @@ describe('charity donation amount suggestions', () => {
       .toBe('Recent zaps');
     expect(fixture.nativeElement.querySelector('.recent-zaps-subtitle')?.textContent.trim())
       .toBe('Private lightning payments are not tracked');
+  });
+
+  it('loads and displays zap donor profile names while preserving the existing profile link click', async () => {
+    const donorPubkey = 'b'.repeat(64);
+    const longName = 'A very long donor profile name that should be visually truncated';
+    const { fixture, component, nostr } = await setupDonationCard();
+    nostr.loadKind0Profiles.and.resolveTo(new Map([[donorPubkey, { display_name: longName }]]));
+    const receipts = [{
+      receiptId: 'receipt-1', donorPubkey, recipientPubkey: 'a'.repeat(64),
+      sats: 2_100, createdAt: 123456
+    }];
+
+    await (component as any).loadRecentZapDonorNames(receipts, () => true);
+    await (component as any).loadRecentZapDonorNames([...receipts].reverse(), () => true);
+    component.recentZapReceipts = receipts;
+    const openProfileLink = spyOn(component, 'openProfileLink').and.callThrough();
+    fixture.detectChanges();
+
+    expect(nostr.loadKind0Profiles).toHaveBeenCalledTimes(1);
+    expect(nostr.loadKind0Profiles.calls.mostRecent().args[0]).toEqual([donorPubkey]);
+    expect(nostr.loadKind0Profiles.calls.mostRecent().args[1]).toEqual(jasmine.any(AbortSignal));
+    const donorLink = fixture.nativeElement.querySelector('.zap-donor-name') as HTMLAnchorElement;
+    expect(donorLink.textContent?.trim()).toBe(longName);
+    expect(donorLink.title).toBe(longName);
+    expect(donorLink.href).toBe(component.primalUrlFor(donorPubkey));
+    expect(getComputedStyle(donorLink).textOverflow).toBe('ellipsis');
+    donorLink.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    expect(openProfileLink).toHaveBeenCalled();
+  });
+
+  it('keeps the abbreviated npub fallback when a zap donor has no profile name', async () => {
+    const donorPubkey = 'c'.repeat(64);
+    const { fixture, component } = await setupDonationCard();
+    component.recentZapReceipts = [{
+      receiptId: 'receipt-2', donorPubkey, recipientPubkey: 'a'.repeat(64),
+      sats: 500, createdAt: 123456
+    }];
+    fixture.detectChanges();
+
+    const donorLink = fixture.nativeElement.querySelector('.zap-donor-name') as HTMLAnchorElement;
+    const npub = component.npubFor(donorPubkey);
+    expect(donorLink.textContent?.trim()).toBe(`${npub.slice(0, 12)}…${npub.slice(-6)}`);
   });
 
   it('shows the hardcoded BTCPay on-chain button only for Serious Sats', async () => {

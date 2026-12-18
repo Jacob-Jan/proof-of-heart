@@ -68,6 +68,40 @@ describe('NostrService batched kind 0 recovery', () => {
     expect(close).toHaveBeenCalled();
   });
 
+  it('uses the newest valid profile-name fields without backfilling stale aliases', async () => {
+    const service = new NostrService();
+    spyOn((service as any).pool, 'subscribeMany').and.callFake((_relays: string[], _filter: any, params: any) => {
+      queueMicrotask(() => {
+        params.onevent({ pubkey: 'a'.repeat(64), created_at: 10, content: JSON.stringify({ display_name: 'Stale display name' }) });
+        params.onevent({ pubkey: 'a'.repeat(64), created_at: 20, content: JSON.stringify({ name: 'Fresh name' }) });
+        params.oneose();
+      });
+      return { close: () => undefined };
+    });
+
+    const metadata = await service.loadKind0Profiles(['a'.repeat(64)], new AbortController().signal);
+
+    expect(metadata.get('a'.repeat(64))?.['name']).toBe('Fresh name');
+    expect(metadata.get('a'.repeat(64))?.['display_name']).toBeUndefined();
+  });
+
+  it('ignores malformed non-object metadata without losing valid profiles in the batch', async () => {
+    const service = new NostrService();
+    spyOn((service as any).pool, 'subscribeMany').and.callFake((_relays: string[], _filter: any, params: any) => {
+      queueMicrotask(() => {
+        params.onevent({ pubkey: 'a'.repeat(64), created_at: 20, content: 'null' });
+        params.onevent({ pubkey: 'b'.repeat(64), created_at: 20, content: JSON.stringify({ display_name: 'Valid donor' }) });
+        params.oneose();
+      });
+      return { close: () => undefined };
+    });
+
+    const metadata = await service.loadKind0Profiles(['a'.repeat(64), 'b'.repeat(64)], new AbortController().signal);
+
+    expect(metadata.has('a'.repeat(64))).toBeFalse();
+    expect(metadata.get('b'.repeat(64))?.['display_name']).toBe('Valid donor');
+  });
+
   it('closes the batched relay subscription and waits for closure when recovery is aborted', async () => {
     const service = new NostrService();
     let releaseClose!: () => void;

@@ -192,7 +192,7 @@
                     <strong>{{ zap.sats | number }} sats</strong>
                     <span>
                       from
-                      <a [href]="primalUrlFor(zap.donorPubkey)" target="_blank" rel="noopener noreferrer" (click)="openProfileLink($event)">{{ donorLabel(zap.donorPubkey) }}</a>
+                      <a class="zap-donor-name" [title]="donorLabel(zap.donorPubkey)" [href]="primalUrlFor(zap.donorPubkey)" target="_blank" rel="noopener noreferrer" (click)="openProfileLink($event)">{{ donorLabel(zap.donorPubkey) }}</a>
                     </span>
                     <small>{{ formatZapDate(zap.createdAt) }}</small>
                     @if (zap.comment) {
