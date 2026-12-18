@@ -148,6 +148,7 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
   showZapCelebration = false;
   qrDataUrl = '';
   recentZapReceipts: Nip57ZapReceipt[] = [];
+  recentZapDonorNames = new Map<string, string>();
   recentZapsLoading = false;
   recentRatings: RecentRatingRecord[] = [];
   recentRatingsLoading = false;
@@ -197,6 +198,8 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
     return 'fa-arrows-rotate';
   }
   private refreshToken = 0;
+  private recentZapProfilesAbort?: AbortController;
+  private recentZapDonorLookupKey?: string;
 
   get donationAddress(): string {
     return (this.charity?.lud16 || '').trim();
@@ -265,6 +268,8 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
   }
 
   donorLabel(pubkey: string): string {
+    const profileName = this.recentZapDonorNames.get(pubkey);
+    if (profileName) return profileName;
     if (!pubkey) return 'Unknown donor';
     try {
       const npub = nip19.npubEncode(pubkey);
@@ -338,6 +343,9 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy(): void {
+    this.refreshToken += 1;
+    this.recentZapProfilesAbort?.abort();
+    this.recentZapProfilesAbort = undefined;
     this.uninstallAndroidSignerResumeListeners();
     this.uninstallConsoleCapture();
     this.nostr.clearCharityFeedStatus();
@@ -351,6 +359,11 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
   async refreshCharity() {
     const refreshToken = ++this.refreshToken;
     const idParam = this.currentIdParam;
+
+    this.recentZapProfilesAbort?.abort();
+    this.recentZapProfilesAbort = undefined;
+    this.recentZapDonorLookupKey = undefined;
+    this.recentZapDonorNames = new Map();
 
     this.charity = undefined;
     this.loading = true;
@@ -648,6 +661,7 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
       .then((receipts) => {
         if (!isCurrent()) return;
         this.recentZapReceipts = receipts;
+        void this.loadRecentZapDonorNames(receipts, isCurrent);
       })
       .catch((err) => {
         if (!isCurrent()) return;
@@ -657,6 +671,44 @@ export class CharityDetailComponent implements OnInit, OnDestroy {
         if (!isCurrent()) return;
         this.recentZapsLoading = false;
       });
+  }
+
+  private async loadRecentZapDonorNames(receipts: Nip57ZapReceipt[], isCurrent: () => boolean): Promise<void> {
+    const pubkeys = [...new Set(receipts.map((receipt) => receipt.donorPubkey)
+      .filter((pubkey) => /^[0-9a-f]{64}$/i.test(pubkey)))];
+    const lookupKey = [...pubkeys].sort().join(',');
+    if (this.recentZapDonorLookupKey === lookupKey) return;
+    this.recentZapDonorLookupKey = lookupKey;
+
+    this.recentZapProfilesAbort?.abort();
+    const controller = new AbortController();
+    this.recentZapProfilesAbort = controller;
+
+    if (!pubkeys.length) {
+      if (isCurrent()) this.recentZapDonorNames = new Map();
+      if (this.recentZapProfilesAbort === controller) this.recentZapProfilesAbort = undefined;
+      return;
+    }
+
+    try {
+      const profiles = await this.nostr.loadKind0Profiles(pubkeys, controller.signal);
+      if (controller.signal.aborted || !isCurrent()) return;
+
+      const names = new Map<string, string>();
+      for (const pubkey of pubkeys) {
+        const profile = profiles.get(pubkey);
+        const name = [profile?.['display_name'], profile?.['displayName'], profile?.['name'], profile?.['username']]
+          .find((value) => typeof value === 'string' && value.trim().length > 0);
+        if (typeof name === 'string') names.set(pubkey, name.trim());
+      }
+      this.recentZapDonorNames = names;
+    } catch (error) {
+      if (!controller.signal.aborted && isCurrent()) {
+        console.warn('[PoH] recent zap donor profiles failed', error);
+      }
+    } finally {
+      if (this.recentZapProfilesAbort === controller) this.recentZapProfilesAbort = undefined;
+    }
   }
 
   private loadTotalZapSats(pubkey: string, isCurrent: () => boolean) {

@@ -959,22 +959,27 @@ export class NostrService {
     throw new Error('No Nostr signer found. Use a browser extension or pair a NIP-46 remote signer.');
   }
 
-  async loadKind0Profile(pubkey: string): Promise<Record<string, any>> {
-    const relays = this.getKind0ReadRelays();
-    const events = await this.pool.querySync(relays, {
-      kinds: [0],
-      authors: [pubkey],
-      limit: 20
-    });
-
-    if (!events.length) return {};
-
+  private mergeKind0Events(events: any[]): Record<string, any> {
     const sorted = [...events].sort((a: any, b: any) => (b.created_at || 0) - (a.created_at || 0));
     const merged: Record<string, any> = {};
+    const nameKeys = ['name', 'display_name', 'displayName', 'username'];
+    const detailKeys = ['about', 'picture', 'website', 'lud16', 'lud06'];
+    let newestValidProfileSeen = false;
 
-    for (const ev of sorted as any[]) {
-      const data = this.safeJson(ev.content || '{}');
-      for (const key of ['name', 'display_name', 'displayName', 'username', 'about', 'picture', 'website', 'lud16', 'lud06']) {
+    for (const event of sorted) {
+      const parsed = this.safeJson(event.content || '{}');
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+      const data = parsed as Record<string, unknown>;
+
+      if (!newestValidProfileSeen) {
+        newestValidProfileSeen = true;
+        for (const key of nameKeys) {
+          const value = data[key];
+          if (typeof value === 'string' && value.trim()) merged[key] = value.trim();
+        }
+      }
+
+      for (const key of detailKeys) {
         const value = data[key];
         if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && typeof value === 'string' && value.trim()) {
           merged[key] = value.trim();
@@ -983,6 +988,17 @@ export class NostrService {
     }
 
     return merged;
+  }
+
+  async loadKind0Profile(pubkey: string): Promise<Record<string, any>> {
+    const relays = this.getKind0ReadRelays();
+    const events = await this.pool.querySync(relays, {
+      kinds: [0],
+      authors: [pubkey],
+      limit: 20
+    });
+
+    return this.mergeKind0Events(events as any[]);
   }
 
   async loadKind0Profiles(pubkeys: string[], abort: AbortSignal): Promise<Map<string, Record<string, any>>> {
@@ -1041,17 +1057,7 @@ export class NostrService {
 
     const metadata = new Map<string, Record<string, any>>();
     for (const [pubkey, authorEvents] of byAuthor.entries()) {
-      const merged: Record<string, any> = {};
-      const sorted = [...authorEvents].sort((a, b) => (b.created_at || 0) - (a.created_at || 0));
-      for (const event of sorted) {
-        const data = this.safeJson(event.content || '{}');
-        for (const key of ['name', 'display_name', 'displayName', 'username', 'about', 'picture', 'website', 'lud16', 'lud06']) {
-          const value = data[key];
-          if ((merged[key] === undefined || merged[key] === null || merged[key] === '') && typeof value === 'string' && value.trim()) {
-            merged[key] = value.trim();
-          }
-        }
-      }
+      const merged = this.mergeKind0Events(authorEvents);
       if (Object.keys(merged).length) metadata.set(pubkey, merged);
     }
     return metadata;
